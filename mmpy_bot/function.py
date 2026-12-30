@@ -6,6 +6,7 @@ import logging
 import re
 import shlex
 from abc import ABC, abstractmethod
+from textwrap import dedent
 from typing import TYPE_CHECKING, Callable, Optional, Sequence, Union
 
 import click
@@ -74,6 +75,49 @@ class Function(ABC):
             pass
 
 
+def _click_help(ctx: click.Context, docstring: str) -> str:
+    """Keep visible callback notes unless Click already shows them in full."""
+    help_text = ctx.get_help()
+    visible, cutoff, _ = docstring.partition("\f")
+    if not visible.strip() or help_text.strip() == visible.strip():
+        return help_text
+
+    def matches(note: str, paragraph: str) -> bool:
+        # Click indents prose. Usage and option tables start at the margin.
+        if not paragraph[:1].isspace():
+            return False
+        # Click preserves line breaks and spacing after a standalone backspace.
+        marker, _, body = note.partition("\n")
+        if marker.strip() == "\b":
+            return dedent(body.expandtabs()) == dedent(paragraph.expandtabs())
+
+        # A line break in ordinary prose may replace a space or split a word.
+        lines = (" ".join(line.split()) for line in paragraph.splitlines())
+        pattern = " ?".join(map(re.escape, lines))
+        text = " ".join(note.split())
+        return re.fullmatch(pattern, text) is not None
+
+    # Different explicit help can look identical after wrapping at a word boundary.
+    source = (ctx.command.help or "").partition("\f")[0]
+    if source.split() == visible.split():
+        notes = re.split(r"\n\s*\n", visible.strip())
+        paragraphs = re.split(r"\n\s*\n", help_text)
+        for start in range(len(paragraphs) - len(notes) + 1):
+            block = paragraphs[start : start + len(notes)]
+            if (
+                ctx.command.deprecated
+                and type(ctx.command).format_help_text is click.Command.format_help_text
+            ):
+                # Standard Click appends a localized label to the last paragraph.
+                block[-1] = re.sub(r"\s+\([^()]*\)$", "", block[-1])
+            if all(matches(note, part) for note, part in zip(notes, block)):
+                return help_text
+
+    if cutoff:
+        visible = visible.rstrip()
+    return f"{visible}\n\n{help_text}" if help_text else visible
+
+
 class MessageFunction(Function):
     """Wrapper around a Plugin class method that should respond to certain Mattermost
     messages."""
@@ -119,8 +163,7 @@ class MessageFunction(Function):
                 self.function,
                 info_name=self.matcher.pattern.strip("^").split("(?: |$)(.*)?")[0],
             ) as ctx:
-                # Get click help string and do some extra formatting
-                self.docstring += f"\n\n{self.function.get_help(ctx)}"
+                self.docstring = _click_help(ctx, self.docstring)
 
         if _function is not None:
             self.name = _function.__qualname__

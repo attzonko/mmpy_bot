@@ -113,6 +113,10 @@ def generate_plugin_help(
         for function in functions:
             plug_head, plug_full = split_docstring(function.plugin.__doc__)
             func_head, func_full = split_docstring(function.docstring)
+            if function.is_click_function:
+                # The rendered help starts with Usage. Keep the original summary.
+                func_head, _ = split_docstring(function.function.__doc__)
+                func_head = func_head.partition("\f")[0]
             direct, mention, help_type = get_function_characteristics(function)
 
             plug_help.append(
